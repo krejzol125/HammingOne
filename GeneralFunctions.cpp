@@ -41,11 +41,6 @@ std::string readFile(const char* path, int* nVectors, int* vecLen)
     fclose(file);
 
     printf("Wczytano %zu bajtow.\n", bytesRead);
-    printf("Zawartosc pliku (pierwsze 100 bajtow lub mniej):\n");
-    for (size_t i = 0; i < bytesRead && i < 100; ++i) {
-        printf("%c", buffer[i]);
-    }
-    printf("\n");
 
     size_t posNewline = buffer.find('\n');
     if (posNewline == std::string::npos) {
@@ -57,7 +52,6 @@ std::string readFile(const char* path, int* nVectors, int* vecLen)
     if (!header.empty() && header.back() == '\r')
         header.pop_back();
 
-    // Szukamy przecinka
     size_t commaPos = header.find(',');
     if (commaPos == std::string::npos) {
         perror("Nie znaleziono przecinka w naglowku\n");
@@ -75,9 +69,8 @@ std::string readFile(const char* path, int* nVectors, int* vecLen)
 char* parseVectors(std::string buffer, int nVectors, int vecLen)
 {
     int numOfCharsPerVector = vecLen / 8 + 1;
-    printf("Dlugosc wektora w znakach: %d\n", numOfCharsPerVector);
 
-    char* vectors = (char*)malloc(nVectors * numOfCharsPerVector);
+    char* vectors = new char[nVectors * numOfCharsPerVector];
 
     size_t offset = buffer.find("\r\n") + 2;
     for (int i = 0; i < nVectors; i++)

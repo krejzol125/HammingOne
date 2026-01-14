@@ -56,7 +56,7 @@ int* radixSort(const char* vectors, int nVectors, int numOfCharsPerVector)
 	return indices;
 }
 
-uint64_t findNeighboursCPU(const char* vectors, int nVectors, int numOfCharsPerVector)
+uint64_t findNeighboursCPU(const char* vectors, int nVectors, int numOfCharsPerVector, bool opt_verbose)
 {
 	int pairCount = 0;
 
@@ -91,7 +91,10 @@ uint64_t findNeighboursCPU(const char* vectors, int nVectors, int numOfCharsPerV
 
 	uint64_t* sortedIndices2 = countSortByKey(k1, k2, k3, nVectors, vecLen);
 
-
+	if (opt_verbose)
+	{
+		printf("Pierwsze 10 par:\n");
+	}
 	uint64_t pairsFound = 0;
 	for (int i = 0; i < nVectors * vecLen - 1; i++)
 	{
@@ -100,7 +103,24 @@ uint64_t findNeighboursCPU(const char* vectors, int nVectors, int numOfCharsPerV
 			k3[sortedIndices2[i]] == k3[sortedIndices2[i + 1]])
 		{
 			pairsFound++;
+			if (opt_verbose && pairsFound <= 10) {
+				printf("-------- %d --------\n", pairsFound-1);
+				int index1 = t1[sortedIndices2[i]];
+				int index2 = t1[sortedIndices2[i + 1]];
+				for (int j = 0; j < numOfCharsPerVector; ++j) {
+					printf("%s", charToBits(vectors[index1 * numOfCharsPerVector + j]));
+				}
+				printf("\n");
+				for (int j = 0; j < numOfCharsPerVector; ++j) {
+					printf("%s", charToBits(vectors[index2 * numOfCharsPerVector + j]));
+				}
+				printf("\n");
+			}
 		}
+	}
+	if (opt_verbose)
+	{
+		printf("------------------------------------------\n");
 	}
 
 

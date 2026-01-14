@@ -18,23 +18,32 @@
 #define CONFLICT_FREE_OFFSET(n)((n) >> NUM_BANKS + (n) >> (2 * LOG_NUM_BANKS))
 
 
-cudaError_t findNeighboursGPU(char* vectors, int nVectors, int vecLen);
+cudaError_t findNeighboursGPU(char* vectors, int nVectors, int vecLen, bool opt_verbose);
 __global__ void reverseVectors(const char* vectors, int nVectors, int numOfCharsPerVector, char* reversedVectors);
 __global__ void permutate(const char* vectors, int nVectors, int numOfCharsPerVector, int* new_indices, char* permutatedVectors);
+//
+//void radixSortGPU(char* vectors, int nVectors, int numOfCharsPerVector, int* newPositions, char* dev_sortedVectors);
+//__global__ void getBits(const char* vectors, int nVectors, int numOfCharsPerVector, int* indices, int bitPosition, int* bits);
+//void split(const char* vectors, int nVectors, int numOfCharsPerVector, int* old_indices, int* sorted_indices, int* bits);
+//__global__ void splitKernel(int nVectors, int* old_indices, int* sorted_indices, int* bits, int* onesBefore, int numOfCharsPerVector);
 
-void radixSortGPU(char* vectors, int nVectors, int numOfCharsPerVector, int* newPositions);
+void newRadixSortGPU(char* vectors, int nVectors, int numOfCharsPerVector, int* newPositions, char* dev_sortedVectors);
+__global__ void newRadixSortKernel(char* vectors, int nVectors, int numOfCharsPerVector, int* bits, int* originalBits, int* indices, int bitPosition, int* sums);
+__global__ void newSplitKernel(char* vectors, int nVectors, int numOfCharsPerVector, int* indices, int* newIndices, int* bits, int* originalBits, int* sums);
+__device__ void blockScan();
 __global__ void getNewPositions(int* indices, int nVectors, int numOfCharsPerVector, int* newPositions);
-__global__ void getBits(const char* vectors, int nVectors, int numOfCharsPerVector, int* indices, int bitPosition, int* bits);
-void split(const char* vectors, int nVectors, int numOfCharsPerVector, int* old_indices, int* sorted_indices, int* bits);
-__global__ void splitKernel(int nVectors, int* old_indices, int* sorted_indices, int* bits, int* i_down, int* i_up, int total_zeros);
+
 void xorVectors(const char* vectors, int nVectors, int numOfCharsPerVector);
 __global__ void xorKernel(const char* vectors, int nVectors, int numOfCharsPerVector, char* result);
+
 __global__ void constructTable(const char* vectors, int nVectors, int numOfCharsPerVector, int* table);
-void cumOrTableThrust(int* table, int nVectors, int numOfCharsPerVector);
 __global__ void cumOrTableKernel(int* table, int nVectors, int numOfCharsPerVector);
 __global__ void cumSumTable(int* table, int nVectors, int numOfCharsPerVector);
+
 __global__ void fillkeys(int* A, int* A_r, int nVectors, int numOfCharsPerVector, int* newPositions, int* newReversedPositions, uint64_t* keys, int* vectorIds);
-__global__ void findPairs(uint64_t* keys, int nVectors, int numOfCharsPerVector, volatile int* count);
+__global__ void findPairs(uint64_t* keys, int* vectorsIds, char* vectors, int nVectors, int numOfCharsPerVector, volatile int* count, bool opt_verbose);
+__device__ char* vectorToString(char* vectors, int id, int numOfCharsPerVector);
+//
 //__global__ void small_prescan(int* values, int* result, int n, int* sum);
 //void sum_prescan(int* values, int size);
 //__global__ void addBlockSums(int* values, int blockSum, int n);
@@ -50,7 +59,6 @@ int main(int argc, char* argv[])
     bool opt_cpu = false;
     bool opt_verbose = false;
 
-    // parsujemy opcje od argv[2] wzwyż
     for (int i = 2; i < argc; ++i) {
         std::string arg = argv[i];
 
@@ -60,6 +68,10 @@ int main(int argc, char* argv[])
         else if (arg == "-v") {
             opt_verbose = true;
         }
+		else if (arg == "-cv" || arg == "-vc") {
+			opt_cpu = true;
+			opt_verbose = true;
+		}
         else {
             std::cerr << "Nieznana opcja: " << arg << "\n";
             print_usage(argv[0]);
@@ -86,26 +98,28 @@ int main(int argc, char* argv[])
 
     int numOfCharsPerVector = vecLen / 8 + 1;
 
+	if (opt_cpu)
+	{
+		printf("\n=================== CPU ==================\n");
+		begin = std::chrono::steady_clock::now();
+		int CPUResult = findNeighboursCPU(vectors, nVectors, numOfCharsPerVector, opt_verbose);
+		end = std::chrono::steady_clock::now();
+		printf("liczba par CPU: %d\n", CPUResult);
+		printf("------------------------------------------\n");
+		std::cout << "czas: " << std::chrono::duration_cast<std::chrono::milliseconds>(end - begin).count() << " ms" << std::endl;
+		printf("==========================================\n");
 
-    begin = std::chrono::steady_clock::now();
-    int CPUResult = findNeighboursCPU(vectors, nVectors, numOfCharsPerVector);
-    end = std::chrono::steady_clock::now();
-    printf("liczba par CPU: %d\n", CPUResult);
-    std::cout << "czas: " << std::chrono::duration_cast<std::chrono::milliseconds>(end - begin).count() << " ms" << std::endl;
+	}
 
-	begin = std::chrono::steady_clock::now();
-    // Add vectors in parallel.
-    cudaError_t cudaStatus = findNeighboursGPU(vectors, nVectors, numOfCharsPerVector);
+	printf("\n=================== GPU ==================\n");
+    cudaError_t cudaStatus = findNeighboursGPU(vectors, nVectors, numOfCharsPerVector, opt_verbose);
     if (cudaStatus != cudaSuccess) {
         fprintf(stderr, "addWithCuda failed!");
         return 1;
     }
-	end = std::chrono::steady_clock::now();
-	std::cout << "czas GPU: " << std::chrono::duration_cast<std::chrono::milliseconds>(end - begin).count() << " ms" << std::endl;
+	printf("==========================================\n");
 
 
-    // cudaDeviceReset must be called before exiting in order for profiling and
-    // tracing tools such as Nsight and Visual Profiler to show complete traces.
     cudaStatus = cudaDeviceReset();
     if (cudaStatus != cudaSuccess) {
         fprintf(stderr, "cudaDeviceReset failed!");
@@ -117,26 +131,29 @@ int main(int argc, char* argv[])
 
 
 #define BLOCKSIZE 1024  
-
-// Helper function for using CUDA to add vectors in parallel.  
-cudaError_t findNeighboursGPU(char* vectors, int nVectors, int numOfCharsPerVector)
+ 
+cudaError_t findNeighboursGPU(char* vectors, int nVectors, int numOfCharsPerVector, bool opt_verbose)
 {
-	
-    cudaError_t cudaStatus;
-    int blockCount = (nVectors + BLOCKSIZE - 1) / BLOCKSIZE;
-    int blockCountPerChar = (numOfCharsPerVector + BLOCKSIZE - 1) / BLOCKSIZE;
+
+	cudaError_t cudaStatus;
+	int blockCount = (nVectors + BLOCKSIZE - 1) / BLOCKSIZE;
+	int blockCountPerChar = (numOfCharsPerVector + BLOCKSIZE - 1) / BLOCKSIZE;
 	int blockCountPerCharAndVector = (nVectors * numOfCharsPerVector + BLOCKSIZE - 1) / BLOCKSIZE;
 	int blockCountCombined = (nVectors * numOfCharsPerVector * 8 + BLOCKSIZE - 1) / BLOCKSIZE;
-	cudaEvent_t start, stop;
+	cudaEvent_t start, stop, totalStart, totalStop;
 	auto begin = std::chrono::steady_clock::now();
 	auto end = std::chrono::steady_clock::now();
 	float milliseconds;
+
 	// ========================================================
 	// variables declaration
 	// ========================================================
 	char* reversedVectors = new char[nVectors * numOfCharsPerVector];
-    char* dev_vectors = 0;
-    char* dev_reversedVectors = 0;
+	char* dev_vectors = 0;
+	char* dev_sortedVectors = 0;
+	char* dev_unsortedVectors = 0;
+	char* dev_reversedVectors = 0;
+	char* dev_sortedReversedVectors = 0;
 	//char* dev_tempVectors = 0;
 	int* dev_newPositions = 0;
 	int* dev_newReversedPositions = 0;
@@ -156,39 +173,46 @@ cudaError_t findNeighboursGPU(char* vectors, int nVectors, int numOfCharsPerVect
 	// ========================================================
 	// Setup
 	// ========================================================
-    cudaStatus = cudaSetDevice(0);
-    if (cudaStatus != cudaSuccess) {
-        fprintf(stderr, "cudaSetDevice failed!  Do you have a CUDA-capable GPU installed?");
+	cudaStatus = cudaSetDevice(0);
+	if (cudaStatus != cudaSuccess) {
+		fprintf(stderr, "cudaSetDevice failed!  Do you have a CUDA-capable GPU installed?");
 		goto Error;
-    }
+	}
 
 	// ========================================================
 	// variables allocation
 	// ======================================================== 
 	cudaEventCreate(&start);
 	cudaEventCreate(&stop);
+	cudaEventCreate(&totalStart);
+	cudaEventCreate(&totalStop);
+
 	cudaEventRecord(start);
-    cudaStatus = cudaMalloc((void**)&dev_vectors, nVectors * numOfCharsPerVector);
-    if (cudaStatus != cudaSuccess) {
-        fprintf(stderr, "cudaMalloc failed!");
-		goto Error;
-    }
- 
-    cudaStatus = cudaMemcpy(dev_vectors, vectors, nVectors * numOfCharsPerVector, cudaMemcpyHostToDevice);
-    if (cudaStatus != cudaSuccess) {
-        fprintf(stderr, "cudaMemcpy failed!"); 
-		goto Error;
-    }
+	cudaEventRecord(totalStart);
 
-
-    cudaStatus = cudaMalloc((void**)&dev_reversedVectors, nVectors * numOfCharsPerVector);
-    if (cudaStatus != cudaSuccess) {
-        fprintf(stderr, "cudaMalloc failed!");
-		goto Error;
-    }
-	cudaStatus = cudaDeviceSynchronize();
+	cudaStatus = cudaMalloc((void**)&dev_vectors, nVectors * numOfCharsPerVector);
 	if (cudaStatus != cudaSuccess) {
-		fprintf(stderr, "cudaDeviceSynchronize returned error code %d after launching reverseVectors!\n", cudaStatus);
+		fprintf(stderr, "cudaMalloc failed!");
+		goto Error;
+	}
+	cudaStatus = cudaMemcpy(dev_vectors, vectors, nVectors * numOfCharsPerVector, cudaMemcpyHostToDevice);
+	if (cudaStatus != cudaSuccess) {
+		fprintf(stderr, "cudaMemcpy failed!");
+		goto Error;
+	}
+	cudaStatus = cudaMalloc((void**)&dev_sortedVectors, nVectors * numOfCharsPerVector);
+	if (cudaStatus != cudaSuccess) {
+		fprintf(stderr, "cudaMalloc failed!");
+		goto Error;
+	}
+	cudaStatus = cudaMalloc((void**)&dev_reversedVectors, nVectors * numOfCharsPerVector);
+	if (cudaStatus != cudaSuccess) {
+		fprintf(stderr, "cudaMalloc failed!");
+		goto Error;
+	}
+	cudaStatus = cudaMalloc((void**)&dev_sortedReversedVectors, nVectors * numOfCharsPerVector);
+	if (cudaStatus != cudaSuccess) {
+		fprintf(stderr, "cudaMalloc failed!");
 		goto Error;
 	}
 	/*cudaStatus = cudaMalloc((void**)&dev_tempVectors, nVectors * numOfCharsPerVector);
@@ -196,6 +220,12 @@ cudaError_t findNeighboursGPU(char* vectors, int nVectors, int numOfCharsPerVect
 		fprintf(stderr, "cudaMalloc failed!");
 		goto Error;
 	}*/
+	cudaStatus = cudaDeviceSynchronize();
+	if (cudaStatus != cudaSuccess) {
+		fprintf(stderr, "cudaDeviceSynchronize returned error code %d after launching reverseVectors!\n", cudaStatus);
+		goto Error;
+	}
+
 	cudaEventRecord(stop);
 	cudaEventSynchronize(stop);
 	milliseconds = 0;
@@ -210,14 +240,15 @@ cudaError_t findNeighboursGPU(char* vectors, int nVectors, int numOfCharsPerVect
 	cudaEventCreate(&start);
 	cudaEventCreate(&stop);
 	cudaEventRecord(start);
-    reverseVectors << <blockCountPerCharAndVector, BLOCKSIZE >> > (dev_vectors, nVectors, numOfCharsPerVector, dev_reversedVectors);
+
+	reverseVectors << <blockCountPerCharAndVector, BLOCKSIZE >> > (dev_vectors, nVectors, numOfCharsPerVector, dev_reversedVectors);
 	cudaStatus = cudaDeviceSynchronize();
 	if (cudaStatus != cudaSuccess) {
 		fprintf(stderr, "cudaDeviceSynchronize returned error code %d after launching reverseVectors!\n", cudaStatus);
 		goto Error;
 	}
 
-	
+
 	cudaEventRecord(stop);
 	cudaEventSynchronize(stop);
 	milliseconds = 0;
@@ -230,12 +261,12 @@ cudaError_t findNeighboursGPU(char* vectors, int nVectors, int numOfCharsPerVect
 	//// ========================================================
 	//// reverse test
 	//// ========================================================
-	// // Copy output vector from GPU buffer to host memory.  
-	/*cudaStatus = cudaMemcpy(reversedVectors, dev_reversedVectors, nVectors * numOfCharsPerVector, cudaMemcpyDeviceToHost);
-	if (cudaStatus != cudaSuccess) {
-		fprintf(stderr, "cudaMemcpy failed!");
-		goto Error;
-	}*/
+	 // Copy output vector from GPU buffer to host memory.  
+	//cudaStatus = cudaMemcpy(reversedVectors, dev_reversedVectors, nVectors * numOfCharsPerVector, cudaMemcpyDeviceToHost);
+	//if (cudaStatus != cudaSuccess) {
+	//	fprintf(stderr, "cudaMemcpy failed!");
+	//	goto Error;
+	//}
 	//printf("First 10 vectors: \n");
 	//for (int i = 0; i < 10; ++i) {
 	//	printf("Wektor %d: ", i);
@@ -259,6 +290,7 @@ cudaError_t findNeighboursGPU(char* vectors, int nVectors, int numOfCharsPerVect
 	cudaEventCreate(&start);
 	cudaEventCreate(&stop);
 	cudaEventRecord(start);
+
 	cudaStatus = cudaMalloc((void**)&dev_newPositions, nVectors * sizeof(int));
 	if (cudaStatus != cudaSuccess) {
 		fprintf(stderr, "cudaMalloc failed!");
@@ -270,13 +302,18 @@ cudaError_t findNeighboursGPU(char* vectors, int nVectors, int numOfCharsPerVect
 		goto Error;
 	}
 
-	radixSortGPU(dev_vectors, nVectors, numOfCharsPerVector, dev_newPositions);
-	radixSortGPU(dev_reversedVectors, nVectors, numOfCharsPerVector, dev_newReversedPositions);
+	newRadixSortGPU(dev_vectors, nVectors, numOfCharsPerVector, dev_newPositions, dev_sortedVectors);
+	newRadixSortGPU(dev_reversedVectors, nVectors, numOfCharsPerVector, dev_newReversedPositions, dev_sortedReversedVectors);
+
 	cudaStatus = cudaDeviceSynchronize();
 	if (cudaStatus != cudaSuccess) {
 		fprintf(stderr, "cudaDeviceSynchronize returned error code %d after launching radixSort!\n", cudaStatus);
 		goto Error;
 	}
+	dev_unsortedVectors = dev_vectors;
+	dev_vectors = dev_sortedVectors;
+	dev_reversedVectors = dev_sortedReversedVectors;
+
 	cudaEventRecord(stop);
 	cudaEventSynchronize(stop);
 	milliseconds = 0;
@@ -288,47 +325,101 @@ cudaError_t findNeighboursGPU(char* vectors, int nVectors, int numOfCharsPerVect
 	//// ========================================================
 	//// sort test
 	//// ========================================================
-	//cudaStatus = cudaMemcpy(vectors, dev_vectors, nVectors * numOfCharsPerVector, cudaMemcpyDeviceToHost);
-	//if (cudaStatus != cudaSuccess) {
-	//	fprintf(stderr, "cudaMemcpy failed!");
-	//	goto Error;
-	//}
-	//cudaStatus = cudaMemcpy(reversedVectors, dev_reversedVectors, nVectors * numOfCharsPerVector, cudaMemcpyDeviceToHost);
-	//if (cudaStatus != cudaSuccess) {
-	//	fprintf(stderr, "cudaMemcpy failed!");
-	//	goto Error;
-	//}
+	/*cudaStatus = cudaMemcpy(vectors, dev_vectors, nVectors * numOfCharsPerVector, cudaMemcpyDeviceToHost);
+	if (cudaStatus != cudaSuccess) {
+		fprintf(stderr, "cudaMemcpy failed!");
+		goto Error;
+	}
+	cudaStatus = cudaMemcpy(reversedVectors, dev_reversedVectors, nVectors * numOfCharsPerVector, cudaMemcpyDeviceToHost);
+	if (cudaStatus != cudaSuccess) {
+		fprintf(stderr, "cudaMemcpy failed!");
+		goto Error;
+	}
+	for (int i = 0; i < nVectors; i++)
+	{
+		for (int j = 0; j < numOfCharsPerVector; j++)
+		{
+			if (i > 0)
+			{
+				if ((uint8_t)vectors[i * numOfCharsPerVector + j] < (uint8_t)vectors[(i - 1) * numOfCharsPerVector + j])
+				{
+					printf("Błąd sortowania na GPU!\n");
+					printf("Wektor1 %d: ", i - 1);
+					for (int k = 0; k < numOfCharsPerVector; ++k) {
+						printf("%s ", charToBits(vectors[(i - 1) * numOfCharsPerVector + k]));
+					}
+					printf("\n");
+					printf("Wektor2 %d: ", i);
+					for (int k = 0; k < numOfCharsPerVector; ++k) {
+						printf("%s ", charToBits(vectors[i * numOfCharsPerVector + k]));
+					}
+					printf("\n");
+				}
+				else if ((uint8_t)vectors[i * numOfCharsPerVector + j] > (uint8_t)vectors[(i - 1) * numOfCharsPerVector + j])
+				{
+					break;
+				}
+			}
+		}
+	}
+	for (int i = 0; i < nVectors; i++)
+	{
+		for (int j = 0; j < numOfCharsPerVector; j++)
+		{
+			if (i > 0)
+			{
+				if ((uint8_t)reversedVectors[i * numOfCharsPerVector + j] < (uint8_t)reversedVectors[(i - 1) * numOfCharsPerVector + j])
+				{
+					printf("Błąd sortowania odwróconych na GPU!\n");
+					printf("Wektor1 %d: ", i - 1);
+					for (int k = 0; k < numOfCharsPerVector; ++k) {
+						printf("%s ", charToBits(reversedVectors[(i - 1) * numOfCharsPerVector + k]));
+					}
+					printf("\n");
+					printf("Wektor2 %d: ", i);
+					for (int k = 0; k < numOfCharsPerVector; ++k) {
+						printf("%s ", charToBits(reversedVectors[i * numOfCharsPerVector + k]));
+					}
+					printf("\n");
+				}
+				else if ((uint8_t)reversedVectors[i * numOfCharsPerVector + j] > (uint8_t)reversedVectors[(i - 1) * numOfCharsPerVector + j])
+				{
+					break;
+				}
+			}
+		}
+	}
 
-	//printf("First 10 vectors after sort: \n");
-	//for (int i = 0; i < 10; ++i) {
-	//	printf("Wektor %d: ", i);
-	//	for (int j = 0; j < numOfCharsPerVector; ++j) {
-	//		printf("%s ", charToBits(vectors[i * numOfCharsPerVector + j]));
-	//	}
-	//	printf("\n");
-	//}
-	//printf("First 10 reversed vectors after sort: \n");
-	//for (int i = 0; i < 10; ++i) {
-	//	printf("Wektor %d: ", i);
-	//	for (int j = 0; j < numOfCharsPerVector; ++j) {
-	//		printf("%s ", charToBits(reversedVectors[i * numOfCharsPerVector + j]));
-	//	}
-	//	printf("\n");
-	//}
-	//cudaStatus = cudaMemcpy(newPositions, dev_newPositions, nVectors * sizeof(int), cudaMemcpyDeviceToHost);
-	//if (cudaStatus != cudaSuccess) {
-	//	fprintf(stderr, "cudaMemcpy failed!");
-	//	goto Error;
-	//}
+	printf("First 10 vectors after sort: \n");
+	for (int i = 0; i < 10; ++i) {
+		printf("Wektor %d: ", i);
+		for (int j = 0; j < numOfCharsPerVector; ++j) {
+			printf("%s ", charToBits(vectors[i * numOfCharsPerVector + j]));
+		}
+		printf("\n");
+	}
+	printf("First 10 reversed vectors after sort: \n");
+	for (int i = 0; i < 10; ++i) {
+		printf("Wektor %d: ", i);
+		for (int j = 0; j < numOfCharsPerVector; ++j) {
+			printf("%s ", charToBits(reversedVectors[i * numOfCharsPerVector + j]));
+		}
+		printf("\n");
+	}
+	cudaStatus = cudaMemcpy(newPositions, dev_newPositions, nVectors * sizeof(int), cudaMemcpyDeviceToHost);
+	if (cudaStatus != cudaSuccess) {
+		fprintf(stderr, "cudaMemcpy failed!");
+		goto Error;
+	}
 
-	//printf("Vectors on old positions: \n");
-	//for (int i = 0; i < 10; ++i) {
-	//	printf("Wektor %d (nowa pozycja %d): ", i, newPositions[i]);
-	//	for (int j = 0; j < numOfCharsPerVector; ++j) {
-	//		printf("%s ", charToBits(vectors[newPositions[i] * numOfCharsPerVector + j]));
-	//	}
-	//	printf("\n");
-	//}
+	printf("Vectors on old positions: \n");
+	for (int i = 0; i < 10; ++i) {
+		printf("Wektor %d (nowa pozycja %d): ", i, newPositions[i]);
+		for (int j = 0; j < numOfCharsPerVector; ++j) {
+			printf("%s ", charToBits(vectors[newPositions[i] * numOfCharsPerVector + j]));
+		}
+		printf("\n");
+	}*/
 
 	// ========================================================
 	// xor
@@ -336,6 +427,7 @@ cudaError_t findNeighboursGPU(char* vectors, int nVectors, int numOfCharsPerVect
 	cudaEventCreate(&start);
 	cudaEventCreate(&stop);
 	cudaEventRecord(start);
+
 	xorVectors(dev_vectors, nVectors, numOfCharsPerVector);
 	xorVectors(dev_reversedVectors, nVectors, numOfCharsPerVector);
 	cudaStatus = cudaDeviceSynchronize();
@@ -343,6 +435,7 @@ cudaError_t findNeighboursGPU(char* vectors, int nVectors, int numOfCharsPerVect
 		fprintf(stderr, "cudaDeviceSynchronize returned error code %d after launching xorVectors!\n", cudaStatus);
 		goto Error;
 	}
+
 	cudaEventRecord(stop);
 	cudaEventSynchronize(stop);
 	milliseconds = 0;
@@ -388,6 +481,7 @@ cudaError_t findNeighboursGPU(char* vectors, int nVectors, int numOfCharsPerVect
 	cudaEventCreate(&start);
 	cudaEventCreate(&stop);
 	cudaEventRecord(start);
+
 	cudaStatus = cudaMalloc((void**)&dev_A, nVectors * numOfCharsPerVector * 8 * sizeof(int));
 	if (cudaStatus != cudaSuccess) {
 		fprintf(stderr, "cudaMalloc failed!");
@@ -398,13 +492,14 @@ cudaError_t findNeighboursGPU(char* vectors, int nVectors, int numOfCharsPerVect
 		fprintf(stderr, "cudaMalloc failed!");
 		goto Error;
 	}
-	constructTable << <blockCount, BLOCKSIZE>> > (dev_vectors, nVectors, numOfCharsPerVector, dev_A);
-	constructTable << <blockCount, BLOCKSIZE >> > (dev_reversedVectors, nVectors, numOfCharsPerVector, dev_A_r);
+	constructTable <<<blockCountPerCharAndVector, BLOCKSIZE>>> (dev_vectors, nVectors, numOfCharsPerVector, dev_A);
+	constructTable <<<blockCountPerCharAndVector, BLOCKSIZE>>> (dev_reversedVectors, nVectors, numOfCharsPerVector, dev_A_r);
 	cudaStatus = cudaDeviceSynchronize();
 	if (cudaStatus != cudaSuccess) {
 		fprintf(stderr, "cudaDeviceSynchronize returned error code %d after launching constructTable!\n", cudaStatus);
 		goto Error;
 	}
+
 	cudaEventRecord(stop);
 	cudaEventSynchronize(stop);
 	milliseconds = 0;
@@ -436,18 +531,15 @@ cudaError_t findNeighboursGPU(char* vectors, int nVectors, int numOfCharsPerVect
 	cudaEventCreate(&start);
 	cudaEventCreate(&stop);
 	cudaEventRecord(start);
+
 	cumOrTableKernel <<<blockCount, BLOCKSIZE >>>(dev_A, nVectors, numOfCharsPerVector);
-	cudaStatus = cudaDeviceSynchronize();
-	if (cudaStatus != cudaSuccess) {
-		fprintf(stderr, "cudaDeviceSynchronize returned error code %d after launching cumOrTable!\n", cudaStatus);
-		goto Error;
-	}
 	cumOrTableKernel <<<blockCount, BLOCKSIZE >>>(dev_A_r, nVectors, numOfCharsPerVector);
 	cudaStatus = cudaDeviceSynchronize();
 	if (cudaStatus != cudaSuccess) {
 		fprintf(stderr, "cudaDeviceSynchronize returned error code %d after launching cumOrTable!\n", cudaStatus);
 		goto Error;
 	}
+
 	cudaEventRecord(stop);
 	cudaEventSynchronize(stop);
 	milliseconds = 0;
@@ -480,18 +572,15 @@ cudaError_t findNeighboursGPU(char* vectors, int nVectors, int numOfCharsPerVect
 	cudaEventCreate(&start);
 	cudaEventCreate(&stop);
 	cudaEventRecord(start);
+
 	cumSumTable << <blockCountPerChar, BLOCKSIZE >> > (dev_A, nVectors, numOfCharsPerVector);
-	cudaStatus = cudaDeviceSynchronize();
-	if (cudaStatus != cudaSuccess) {
-		fprintf(stderr, "cudaDeviceSynchronize returned error code %d after launching cumsumTable!\n", cudaStatus);
-		goto Error;
-	}
 	cumSumTable << <blockCountPerChar, BLOCKSIZE >> > (dev_A_r, nVectors, numOfCharsPerVector);
 	cudaStatus = cudaDeviceSynchronize();
 	if (cudaStatus != cudaSuccess) {
 		fprintf(stderr, "cudaDeviceSynchronize returned error code %d after launching cumsumTable!\n", cudaStatus);
 		goto Error;
 	}
+
 	cudaEventRecord(stop);
 	cudaEventSynchronize(stop);
 	milliseconds = 0;
@@ -524,6 +613,7 @@ cudaError_t findNeighboursGPU(char* vectors, int nVectors, int numOfCharsPerVect
 	cudaEventCreate(&start);
 	cudaEventCreate(&stop);
 	cudaEventRecord(start);
+
 	cudaStatus = cudaMalloc((void**)&dev_keys, nVectors * numOfCharsPerVector * 8 * sizeof(uint64_t));
 	if (cudaStatus != cudaSuccess) {
 		fprintf(stderr, "cudaMalloc failed(dev_keys)!");
@@ -534,17 +624,18 @@ cudaError_t findNeighboursGPU(char* vectors, int nVectors, int numOfCharsPerVect
 		fprintf(stderr, "cudaMalloc failed(dev_vectorsIds)!");
 		goto Error;
 	}
-	cudaStatus = cudaMemset(dev_vectorsIds, 0, nVectors * numOfCharsPerVector * 8 * sizeof(int));
+	/*cudaStatus = cudaMemset(dev_vectorsIds, 0, nVectors * numOfCharsPerVector * 8 * sizeof(int));
 	if (cudaStatus != cudaSuccess) {
 		fprintf(stderr, "cudaMemset failed(dev_vectorsIds)!");
 		goto Error;
-	}
+	}*/
 	fillkeys << <blockCount, BLOCKSIZE >> > (dev_A, dev_A_r, nVectors, numOfCharsPerVector, dev_newPositions, dev_newReversedPositions, dev_keys, dev_vectorsIds);
 	cudaStatus = cudaDeviceSynchronize();
 	if (cudaStatus != cudaSuccess) {
 		fprintf(stderr, "cudaDeviceSynchronize returned error code %d after launching fillkeys!\n", cudaStatus);
 		goto Error;
 	}
+
 	cudaEventRecord(stop);
 	cudaEventSynchronize(stop);
 	milliseconds = 0;
@@ -583,6 +674,7 @@ cudaError_t findNeighboursGPU(char* vectors, int nVectors, int numOfCharsPerVect
 	cudaEventCreate(&start);
 	cudaEventCreate(&stop);
 	cudaEventRecord(start);
+
 	dev_keys_ptr = thrust::device_pointer_cast(dev_keys);
 	dev_vectorsIds_ptr = thrust::device_pointer_cast(dev_vectorsIds);
 	thrust::sort_by_key(dev_keys_ptr, dev_keys_ptr + nVectors * numOfCharsPerVector * 8, dev_vectorsIds_ptr);
@@ -591,6 +683,7 @@ cudaError_t findNeighboursGPU(char* vectors, int nVectors, int numOfCharsPerVect
 		fprintf(stderr, "cudaDeviceSynchronize returned error code %d after launching thrust::sort_by_key!\n", cudaStatus);
 		goto Error;
 	}
+
 	cudaEventRecord(stop);
 	cudaEventSynchronize(stop);
 	milliseconds = 0;
@@ -629,6 +722,7 @@ cudaError_t findNeighboursGPU(char* vectors, int nVectors, int numOfCharsPerVect
 	cudaEventCreate(&start);
 	cudaEventCreate(&stop);
 	cudaEventRecord(start);
+
 	cudaStatus = cudaMalloc((void**)&dev_neighbourCount, sizeof(int));
 	if (cudaStatus != cudaSuccess) {
 		fprintf(stderr, "cudaMalloc failed(dev_neighbourCount)!");
@@ -639,17 +733,28 @@ cudaError_t findNeighboursGPU(char* vectors, int nVectors, int numOfCharsPerVect
 		fprintf(stderr, "cudaMemset failed(dev_neighbourCount)!");
 		goto Error;
 	}
-	findPairs << <blockCountCombined, BLOCKSIZE >> > (dev_keys, nVectors, numOfCharsPerVector, dev_neighbourCount);
+	if (opt_verbose)
+	{
+		printf("------------------------------------------\n");
+		printf("Pierwsze 10 par:\n");
+	}
+	findPairs << <blockCountCombined, BLOCKSIZE >> > (dev_keys, dev_vectorsIds, dev_unsortedVectors, nVectors, numOfCharsPerVector, dev_neighbourCount, opt_verbose);
 	cudaStatus = cudaDeviceSynchronize();
 	if (cudaStatus != cudaSuccess) {
 		fprintf(stderr, "cudaDeviceSynchronize returned error code %d after launching findPairs!\n", cudaStatus);
 		goto Error;
 	}
+	if (opt_verbose)
+	{
+		printf("------------------------------------------\n");
+	}
+
 	cudaStatus = cudaMemcpy((void*)&neighbourCount, (void*)dev_neighbourCount, sizeof(int), cudaMemcpyDeviceToHost);
 	if (cudaStatus != cudaSuccess) {
 		fprintf(stderr, "cudaMemcpy failed(neighbourCount)!");
 		goto Error;
 	}
+
 	cudaEventRecord(stop);
 	cudaEventSynchronize(stop);
 	milliseconds = 0;
@@ -657,7 +762,17 @@ cudaError_t findNeighboursGPU(char* vectors, int nVectors, int numOfCharsPerVect
 	cudaEventDestroy(start);
 	cudaEventDestroy(stop);
 	std::cout << "czas zliczania sasiadow na GPU: " << milliseconds << " ms" << std::endl;
+	cudaEventRecord(totalStop);
+	cudaEventSynchronize(totalStop);
+	milliseconds = 0;
+	cudaEventElapsedTime(&milliseconds, totalStart, totalStop);
+	cudaEventDestroy(totalStart);
+	cudaEventDestroy(totalStop);
+	printf("------------------------------------------\n");
 	printf("Liczba par na GPU: %d\n", neighbourCount);
+	printf("------------------------------------------\n");
+	std::cout << "czas GPU: " << milliseconds << " ms" << std::endl;
+
 
 
 
@@ -673,8 +788,12 @@ cudaError_t findNeighboursGPU(char* vectors, int nVectors, int numOfCharsPerVect
 
 
 Error:
-    cudaFree(dev_vectors);
+	cudaFree(dev_vectors);
+	cudaFree(dev_sortedVectors);
+	cudaFree(dev_unsortedVectors);
+	//cudaFree(dev_tempVectors);
     cudaFree(dev_reversedVectors);
+	cudaFree(dev_sortedReversedVectors);
 	cudaFree(dev_A);
 	cudaFree(dev_A_r);
 	cudaFree(dev_newPositions);
@@ -702,172 +821,328 @@ __global__ void reverseVectors(const char* vectors, int nVectors, int numOfChars
         reversedVectors[vectorId * numOfCharsPerVector + byteId] = reversedByte;
     }
 }
-
-
-
-
-void radixSortGPU(char* vectors, int nVectors, int numOfCharsPerVector, int* newPositions)
+//
+//void radixSortGPU(char* vectors, int nVectors, int numOfCharsPerVector, int* newPositions, char* dev_sortedVectors)
+//{
+//	int* dev_sortedIndices;
+//	int* sortedIndices = new int[nVectors];
+//	int blockCount = (nVectors + BLOCKSIZE - 1) / BLOCKSIZE;
+//	cudaError_t cudaStatus;
+//	for (int i = 0; i < nVectors; i++)
+//	{
+//		sortedIndices[i] = i;
+//	}
+//	cudaStatus = cudaMalloc((void**)&dev_sortedIndices, nVectors * sizeof(int));
+//	if (cudaStatus != cudaSuccess) {
+//		fprintf(stderr, "cudaMalloc failed!");
+//	}
+//	cudaStatus = cudaMemcpy(dev_sortedIndices, sortedIndices, nVectors * sizeof(int), cudaMemcpyHostToDevice);
+//	if (cudaStatus != cudaSuccess) {
+//		fprintf(stderr, "cudaMemcpy failed!");
+//	}
+//	int* dev_bits;
+//	cudaStatus = cudaMalloc((void**)&dev_bits, nVectors * sizeof(int));
+//	if (cudaStatus != cudaSuccess) {
+//		fprintf(stderr, "cudaMalloc failed!");
+//	}
+//	int* dev_newSortedIndices; 
+//	cudaStatus = cudaMalloc((void**)&dev_newSortedIndices, nVectors * sizeof(int));
+//	if (cudaStatus != cudaSuccess) {
+//		fprintf(stderr, "cudaMalloc failed!");
+//	}
+//
+//	for (int bitPosition = numOfCharsPerVector * 8 - 1; bitPosition >= 0; bitPosition--)
+//	{
+//		
+//		
+//		/*cudaStatus = cudaMemset(dev_bits, 0, nVectors * sizeof(int));
+//		if (cudaStatus != cudaSuccess) {
+//			fprintf(stderr, "cudaMemset failed!");
+//		}*/
+//		
+//        getBits << <blockCount, BLOCKSIZE >> > (vectors, nVectors, numOfCharsPerVector, dev_sortedIndices, bitPosition, dev_bits);
+//		/*printf("Bits for position %d:\n", bitPosition);
+//		for (int i = 0; i < nVectors; i++)
+//		{
+//			int bit;
+//			int id;
+//			cudaMemcpy(&id, &dev_sortedIndices[i], sizeof(int), cudaMemcpyDeviceToHost);
+//			cudaMemcpy(&bit, &dev_bits[id], sizeof(int), cudaMemcpyDeviceToHost);
+//			printf("Bit %d: %d\n", i, bit);
+//		}*/
+//		split(vectors, nVectors, numOfCharsPerVector, dev_sortedIndices, dev_newSortedIndices, dev_bits);
+//		cudaStatus = cudaGetLastError();
+//		if (cudaStatus != cudaSuccess) {
+//			fprintf(stderr, "cudaDeviceSynchronize returned error after launching getBits: %s\n", cudaGetErrorString(cudaStatus));
+//		}
+//		//cudaFree(dev_sortedIndices);
+//		int* temp = dev_sortedIndices;
+//		dev_sortedIndices = dev_newSortedIndices;
+//		dev_newSortedIndices = temp;
+//		/*cudaStatus = cudaMemcpy(dev_sortedIndices, dev_newSortedIndices, nVectors * sizeof(int), cudaMemcpyDeviceToDevice);
+//		if (cudaStatus != cudaSuccess) {
+//			fprintf(stderr, "cudaMemcpy failed!");
+//		}*/
+//		//cudaFree(dev_sortedIndices);
+//		//cudaFree(dev_bits);
+//	}
+//	permutate << <blockCount, BLOCKSIZE >> > (vectors, nVectors, numOfCharsPerVector, dev_sortedIndices, dev_sortedVectors);
+//	cudaStatus = cudaDeviceSynchronize();
+//	if (cudaStatus != cudaSuccess) {
+//		fprintf(stderr, "cudaDeviceSynchronize returned error code %d after launching permutate!\n", cudaStatus);
+//	}
+//	getNewPositions << <blockCount, BLOCKSIZE >> > (dev_sortedIndices, nVectors, numOfCharsPerVector, newPositions);
+//	cudaStatus = cudaDeviceSynchronize();
+//	if (cudaStatus != cudaSuccess) {
+//		fprintf(stderr, "cudaDeviceSynchronize returned error code %d after launching getNewPositions!\n", cudaStatus);
+//	}
+//	cudaFree(dev_sortedIndices);
+//	delete[] sortedIndices;
+//	//cudaStatus = cudaMemcpy(vectors, dev_sortedVectors, nVectors * numOfCharsPerVector, cudaMemcpyDeviceToDevice);
+//	//cudaFree(dev_sortedVectors);
+//}
+//
+//void split(const char* vectors, int nVectors, int numOfCharsPerVector, int* old_indices, int* sorted_indices, int* bits)
+//{
+//	int* onesBefore;
+//	cudaError_t cudaStatus;
+//	cudaStatus = cudaMalloc((void**)&onesBefore, nVectors * sizeof(int));
+//	if (cudaStatus != cudaSuccess) {
+//		fprintf(stderr, "cudaMalloc failed(i_up)!");
+//	}
+//
+//	thrust::device_ptr<int> dev_bits_ptr(bits);
+//    cudaStatus = cudaGetLastError();
+//    if (cudaStatus != cudaSuccess) {
+//        fprintf(stderr, "thrust device pointer cast failed (bits): %s\n", cudaGetErrorString(cudaStatus));
+//    }
+//	thrust::device_ptr<int> dev_onesBefore(onesBefore);
+//	cudaStatus = cudaGetLastError();
+//	if (cudaStatus != cudaSuccess) {
+//		fprintf(stderr, "thrust device pointer cast failed (i_up): %s\n", cudaGetErrorString(cudaStatus));
+//	}
+//
+//    
+//
+//	thrust::exclusive_scan(dev_bits_ptr, dev_bits_ptr + nVectors, dev_onesBefore);
+//	//thrust::transform(dev_bits_ptr, dev_bits_ptr + nVectors, dev_i_down_ptr, [] __device__(int x) { return 1 - x; });
+//	//thrust::exclusive_scan(dev_i_down_ptr, dev_i_down_ptr + nVectors, dev_i_down_ptr);
+//	//int total_zeros = thrust::count(dev_bits_ptr, dev_bits_ptr + nVectors, 0);
+//	int blockCount = (nVectors + BLOCKSIZE - 1) / BLOCKSIZE;
+//	splitKernel << <blockCount, BLOCKSIZE >> > (nVectors, old_indices, sorted_indices, bits, onesBefore, numOfCharsPerVector);
+//	cudaStatus = cudaDeviceSynchronize();
+//	if (cudaStatus != cudaSuccess) {
+//		fprintf(stderr, "cudaDeviceSynchronize returned error code %d after launching splitKernel!\n", cudaStatus);
+//	}
+//	cudaFree(onesBefore);
+//}
+//
+//__global__ void getBits(const char* vectors, int nVectors, int numOfCharsPerVector, int* indices, int bitPosition, int* bits)
+//{
+//	int idx = blockIdx.x * blockDim.x + threadIdx.x;
+//	if (idx < nVectors)
+//	{
+//		int byteIndex = bitPosition / 8;
+//		int bitIndex = bitPosition % 8;
+//		char byteValue = vectors[indices[idx] * numOfCharsPerVector + byteIndex];
+//		//printf("idx: %d, vector: %d, byte %d: %s\n", idx, indices[idx], byteIndex, charToBits1(byteValue));
+//		int bitValue = (byteValue >> (7 - bitIndex)) & 1;
+//		bits[idx] = bitValue;
+//	}
+//}
+//
+//__global__ void splitKernel(int nVectors, int* old_indices, int* sorted_indices, int* bits, int* onesBefore, int numOfCharsPerVector)
+//{
+//	int idx = blockIdx.x * blockDim.x + threadIdx.x;
+//	if (idx < nVectors)
+//	{
+//		if (bits[idx] == 0)
+//		{
+//			int pos = idx - onesBefore[idx];
+//			sorted_indices[pos] = old_indices[idx];
+//		}
+//		else
+//		{
+//			int totalZeros = nVectors - onesBefore[nVectors - 1] - bits[nVectors - 1];
+//			int pos = totalZeros + onesBefore[idx];
+//			sorted_indices[pos] = old_indices[idx];
+//		}
+//	}
+//}
+void newRadixSortGPU(char* vectors, int nVectors, int numOfCharsPerVector, int* newPositions, char* dev_sortedVectors)
 {
-	char* dev_sortedVectors;
-	int* dev_sortedIndices;
-	int* sortedIndices = new int[nVectors];
 	int blockCount = (nVectors + BLOCKSIZE - 1) / BLOCKSIZE;
+
 	cudaError_t cudaStatus;
-	for (int i = 0; i < nVectors; i++)
-	{
-		sortedIndices[i] = i;
-	}
-	cudaStatus = cudaMalloc((void**)&dev_sortedIndices, nVectors * sizeof(int));
+	int* dev_sums = 0;
+	cudaStatus = cudaMalloc((void**)&dev_sums, blockCount * sizeof(int));
 	if (cudaStatus != cudaSuccess) {
 		fprintf(stderr, "cudaMalloc failed!");
 	}
-	cudaStatus = cudaMemcpy(dev_sortedIndices, sortedIndices, nVectors * sizeof(int), cudaMemcpyHostToDevice);
+	int* dev_bits = 0;
+	cudaStatus = cudaMalloc((void**)&dev_bits, blockCount * BLOCKSIZE * sizeof(int));
+	if (cudaStatus != cudaSuccess) {
+		fprintf(stderr, "cudaMalloc failed!");
+	}
+	int* dev_originalBits = 0;
+	cudaStatus = cudaMalloc((void**)&dev_originalBits, blockCount * BLOCKSIZE * sizeof(int));
+	if (cudaStatus != cudaSuccess) {
+		fprintf(stderr, "cudaMalloc failed!");
+	}
+	int* dev_newIndices = 0;
+	cudaStatus = cudaMalloc((void**)&dev_newIndices, nVectors * sizeof(int));
+	if (cudaStatus != cudaSuccess) {
+		fprintf(stderr, "cudaMalloc failed!");
+	}
+	int* indices = new int[nVectors];
+	for (int i = 0; i < nVectors; i++)
+	{
+		indices[i] = i;
+	}
+
+	int* dev_indices = 0;
+	cudaStatus = cudaMalloc((void**)&dev_indices, nVectors * sizeof(int));
+	if (cudaStatus != cudaSuccess) {
+		fprintf(stderr, "cudaMalloc failed!");
+	}
+	cudaStatus = cudaMemcpy(dev_indices, indices, nVectors * sizeof(int), cudaMemcpyHostToDevice);
 	if (cudaStatus != cudaSuccess) {
 		fprintf(stderr, "cudaMemcpy failed!");
 	}
-	cudaStatus = cudaMalloc((void**)&dev_sortedVectors, nVectors * numOfCharsPerVector);
-	if (cudaStatus != cudaSuccess) {
-		fprintf(stderr, "cudaMalloc failed!");
-	}
+
 	for (int bitPosition = numOfCharsPerVector * 8 - 1; bitPosition >= 0; bitPosition--)
 	{
-		int* dev_bits;
-		int* dev_newSortedIndices;
-		cudaStatus = cudaMalloc((void**)&dev_bits, nVectors * sizeof(int));
+		newRadixSortKernel << <blockCount, BLOCKSIZE/2, BLOCKSIZE * sizeof(int) >> > (vectors, nVectors, numOfCharsPerVector, dev_bits, dev_originalBits, dev_indices, bitPosition, dev_sums);
+		cudaStatus = cudaGetLastError();
 		if (cudaStatus != cudaSuccess) {
-			fprintf(stderr, "cudaMalloc failed!");
+			fprintf(stderr, "cudaDeviceSynchronize returned error code %d after launching newRadixSortKernel!\n", cudaStatus);
 		}
-		cudaStatus = cudaMemset(dev_bits, 0, nVectors * sizeof(int));
+		thrust::device_ptr<int> dev_sums_ptr(dev_sums);
+		thrust::exclusive_scan(dev_sums_ptr, dev_sums_ptr + blockCount, dev_sums_ptr);
+		cudaStatus = cudaGetLastError();
 		if (cudaStatus != cudaSuccess) {
-			fprintf(stderr, "cudaMemset failed!");
+			fprintf(stderr, "thrust exclusive_scan failed: %s\n", cudaGetErrorString(cudaStatus));
 		}
-		cudaStatus = cudaMalloc((void**)&dev_newSortedIndices, nVectors * sizeof(int));
+		newSplitKernel << <blockCount, BLOCKSIZE  >> > (vectors, nVectors, numOfCharsPerVector, dev_indices, dev_newIndices, dev_bits, dev_originalBits, dev_sums);
+		cudaStatus = cudaGetLastError();
 		if (cudaStatus != cudaSuccess) {
-			fprintf(stderr, "cudaMalloc failed!");
+			fprintf(stderr, "cudaDeviceSynchronize returned error code %d after launching newSplitKernel!\n", cudaStatus);
 		}
-        
-        getBits << <blockCount, BLOCKSIZE >> > (vectors, nVectors, numOfCharsPerVector, dev_sortedIndices, bitPosition, dev_bits);
-        cudaStatus = cudaDeviceSynchronize();
-        if (cudaStatus != cudaSuccess) {
-			fprintf(stderr, "cudaDeviceSynchronize returned error after launching getBits: %s\n", cudaGetErrorString(cudaStatus));
-        }
-		/*printf("Bits for position %d:\n", bitPosition);
-		for (int i = 0; i < nVectors; i++)
-		{
-			int bit;
-			int id;
-			cudaMemcpy(&id, &dev_sortedIndices[i], sizeof(int), cudaMemcpyDeviceToHost);
-			cudaMemcpy(&bit, &dev_bits[id], sizeof(int), cudaMemcpyDeviceToHost);
-			printf("Bit %d: %d\n", i, bit);
-		}*/
-		split(vectors, nVectors, numOfCharsPerVector, dev_sortedIndices, dev_newSortedIndices, dev_bits);
-		cudaStatus = cudaMemcpy(dev_sortedIndices, dev_newSortedIndices, nVectors * sizeof(int), cudaMemcpyDeviceToDevice);
-		if (cudaStatus != cudaSuccess) {
-			fprintf(stderr, "cudaMemcpy failed!");
-		}
-		cudaFree(dev_newSortedIndices);
-		//cudaFree(dev_sortedIndices);
-		//cudaFree(dev_bits);
+
+		int* temp = dev_indices;
+		dev_indices = dev_newIndices;
+		dev_newIndices = temp;
+
 	}
-	permutate << <blockCount, BLOCKSIZE >> > (vectors, nVectors, numOfCharsPerVector, dev_sortedIndices, dev_sortedVectors);
-	cudaStatus = cudaDeviceSynchronize();
+	permutate << <blockCount, BLOCKSIZE >> > (vectors, nVectors, numOfCharsPerVector, dev_indices, dev_sortedVectors);
+	cudaStatus = cudaGetLastError();
 	if (cudaStatus != cudaSuccess) {
 		fprintf(stderr, "cudaDeviceSynchronize returned error code %d after launching permutate!\n", cudaStatus);
 	}
-	getNewPositions << <blockCount, BLOCKSIZE >> > (dev_sortedIndices, nVectors, numOfCharsPerVector, newPositions);
-	cudaStatus = cudaDeviceSynchronize();
+	getNewPositions << <blockCount, BLOCKSIZE >> > (dev_indices, nVectors, numOfCharsPerVector, newPositions);
+	cudaStatus = cudaGetLastError();
 	if (cudaStatus != cudaSuccess) {
 		fprintf(stderr, "cudaDeviceSynchronize returned error code %d after launching getNewPositions!\n", cudaStatus);
 	}
-	cudaFree(dev_sortedIndices);
-	cudaStatus = cudaMemcpy(vectors, dev_sortedVectors, nVectors * numOfCharsPerVector, cudaMemcpyDeviceToHost);
-	/*printf("First 10 vectors after full radix sort: \n");
-	for (int i = 0; i < 10; ++i) {
-		printf("Wektor %d: ", i);
-		for (int j = 0; j < numOfCharsPerVector; ++j) {
-			char byte;
-			cudaMemcpy(&byte, &vectors[i * numOfCharsPerVector + j], sizeof(char), cudaMemcpyDeviceToHost);
-			printf("%s ", charToBits(byte));
-		}
-		printf("\n");
-	}*/
-	cudaFree(dev_sortedVectors);
+	cudaFree(dev_sums);
+	cudaFree(dev_bits);
+	cudaFree(dev_originalBits);
+	cudaFree(dev_newIndices);
+	cudaFree(dev_indices);
+	delete[] indices;
+
 }
 
-void split(const char* vectors, int nVectors, int numOfCharsPerVector, int* old_indices, int* sorted_indices, int* bits)
+__global__ void newRadixSortKernel(char* vectors, int nVectors, int numOfCharsPerVector, int* bits, int* originalBits, int* indices, int bitPosition, int* sums)
 {
-	int* i_down;
-	int* i_up;
-	cudaError_t cudaStatus;
-	cudaStatus = cudaMalloc((void**)&i_down, nVectors * sizeof(int));
-	if (cudaStatus != cudaSuccess) {
-		fprintf(stderr, "cudaMalloc failed(i_down)!");
-	}
-	cudaStatus = cudaMalloc((void**)&i_up, nVectors * sizeof(int));
-	if (cudaStatus != cudaSuccess) {
-		fprintf(stderr, "cudaMalloc failed(i_up)!");
-	}
-
-	thrust::device_ptr<int> dev_bits_ptr(bits);
-    cudaStatus = cudaGetLastError();
-    if (cudaStatus != cudaSuccess) {
-        fprintf(stderr, "thrust device pointer cast failed (bits): %s\n", cudaGetErrorString(cudaStatus));
-    }
-	thrust::device_ptr<int> dev_i_down_ptr = thrust::device_pointer_cast(i_down);
-	cudaStatus = cudaGetLastError();
-	if (cudaStatus != cudaSuccess) {
-		fprintf(stderr, "thrust device pointer cast failed (i_down): %s\n", cudaGetErrorString(cudaStatus));
-	}
-	thrust::device_ptr<int> dev_i_up_ptr = thrust::device_pointer_cast(i_up);
-	cudaStatus = cudaGetLastError();
-	if (cudaStatus != cudaSuccess) {
-		fprintf(stderr, "thrust device pointer cast failed (i_up): %s\n", cudaGetErrorString(cudaStatus));
-	}
-
-    
-
-	thrust::exclusive_scan(dev_bits_ptr, dev_bits_ptr + nVectors, dev_i_up_ptr);
-	thrust::transform(dev_bits_ptr, dev_bits_ptr + nVectors, dev_i_down_ptr, [] __device__(int x) { return 1 - x; });
-	thrust::exclusive_scan(dev_i_down_ptr, dev_i_down_ptr + nVectors, dev_i_down_ptr);
-	int total_zeros = thrust::count(dev_bits_ptr, dev_bits_ptr + nVectors, 0);
-	int blockCount = (nVectors + BLOCKSIZE - 1) / BLOCKSIZE;
-	splitKernel << <blockCount, BLOCKSIZE >> > (nVectors, old_indices, sorted_indices, bits, i_down, i_up, total_zeros);
-	cudaFree(i_down);
-	cudaFree(i_up);
-	cudaStatus = cudaDeviceSynchronize();
-	if (cudaStatus != cudaSuccess) {
-		fprintf(stderr, "cudaDeviceSynchronize returned error code %d after launching splitKernel!\n", cudaStatus);
-	}
-}
-
-__global__ void getBits(const char* vectors, int nVectors, int numOfCharsPerVector, int* indices, int bitPosition, int* bits)
-{
-	int idx = blockIdx.x * blockDim.x + threadIdx.x;
-	if (idx < nVectors)
+	extern __shared__ int tempBits[];
+	int gid = blockIdx.x * blockDim.x + threadIdx.x;
+	int tid = threadIdx.x;
+	tempBits[2*tid] = 0;
+	tempBits[2 * tid + 1] = 0;
+	__syncthreads();
+	if (gid < nVectors/2)
 	{
 		int byteIndex = bitPosition / 8;
 		int bitIndex = bitPosition % 8;
-		char byteValue = vectors[indices[idx] * numOfCharsPerVector + byteIndex];
-		//printf("idx: %d, vector: %d, byte %d: %s\n", idx, indices[idx], byteIndex, charToBits1(byteValue));
-		int bitValue = (byteValue >> (7 - bitIndex)) & 1;
-		bits[idx] = bitValue;
+		char byteValue1 = vectors[indices[2*gid] * numOfCharsPerVector + byteIndex];
+		char byteValue2 = vectors[indices[2*gid + 1] * numOfCharsPerVector + byteIndex];
+		int bitValue1 = (byteValue1 >> (7 - bitIndex)) & 1;
+		int bitValue2 = (byteValue2 >> (7 - bitIndex)) & 1;
+		tempBits[2 * tid] = bitValue1;
+		tempBits[2 * tid + 1] = bitValue2;
+		originalBits[2 * gid] = bitValue1;
+		originalBits[2 * gid + 1] = bitValue2;
 	}
+	else if (nVectors % 2 == 1 && gid == nVectors / 2)
+	{
+		int byteIndex = bitPosition / 8;
+		int bitIndex = bitPosition % 8;
+		char byteValue1 = vectors[indices[2 * gid] * numOfCharsPerVector + byteIndex];
+		int bitValue1 = (byteValue1 >> (7 - bitIndex)) & 1;
+		tempBits[2 * tid] = bitValue1;
+		originalBits[2 * gid] = bitValue1;
+	}
+	__syncthreads();
+	blockScan();
+	__syncthreads();
+	if (tid == 1)
+	{
+		sums[blockIdx.x] = tempBits[BLOCKSIZE - 1] + originalBits[(blockIdx.x + 1) * BLOCKSIZE - 1];
+	}
+	bits[2 * gid] = tempBits[2 * tid];
+	bits[2 * gid + 1] = tempBits[2 * tid + 1];
 }
 
-__global__ void splitKernel(int nVectors, int* old_indices, int* sorted_indices, int* bits, int* i_down, int* i_up, int total_zeros)
+__global__ void newSplitKernel(char* vectors, int nVectors, int numOfCharsPerVector, int* indices, int* newIndices, int* bits, int* originalBits, int* sums)
 {
-	int idx = blockIdx.x * blockDim.x + threadIdx.x;
-	if (idx < nVectors)
+	int gid = blockIdx.x * blockDim.x + threadIdx.x;
+	if (gid < nVectors)
 	{
-		if (bits[idx] == 0)
+		if (originalBits[gid] == 0)
 		{
-			int pos = i_down[idx];
-			sorted_indices[pos] = old_indices[idx];
+			int pos = gid - (sums[blockIdx.x] + bits[gid]);
+			newIndices[pos] = indices[gid];
 		}
 		else
 		{
-			int pos = total_zeros + i_up[idx];
-			sorted_indices[pos] = old_indices[idx];
+			int totalZeros = nVectors - (sums[gridDim.x - 1] + bits[nVectors - 1] + originalBits[nVectors - 1]);
+			int pos = totalZeros + sums[blockIdx.x] + bits[gid];
+			newIndices[pos] = indices[gid];
+		}
+	}
+}
+
+__device__ void blockScan()
+{
+	int thid = threadIdx.x;
+	extern __shared__ int temp[];
+	int offset = 1;
+	int n = BLOCKSIZE;
+
+	for (int d = n >> 1; d > 0; d >>= 1)
+	{
+		__syncthreads();
+		if (thid < d)
+		{
+			int ai = offset * (2 * thid + 1) - 1;
+			int bi = offset * (2 * thid + 2) - 1;
+			temp[bi] += temp[ai];
+		}
+		offset *= 2;
+	}
+	if (thid == 0) { temp[n - 1] = 0; } 
+	for (int d = 1; d < n; d *= 2)
+	{
+		offset >>= 1;
+		__syncthreads();
+		if (thid < d)
+		{
+			int ai = offset * (2 * thid + 1) - 1;
+			int bi = offset * (2 * thid + 2) - 1;
+			int t = temp[ai];
+			temp[ai] = temp[bi];
+			temp[bi] += t;
 		}
 	}
 }
@@ -919,10 +1194,7 @@ __global__ void xorKernel(const char* vectors, int nVectors, int numOfCharsPerVe
 	if (idx < nVectors - 1)
 	{
 		for (int j = 0; j < numOfCharsPerVector; ++j) {
-			char v1 = vectors[idx * numOfCharsPerVector + j];
-			char v2 = vectors[(idx + 1) * numOfCharsPerVector + j];
-			char xorResult = v1 ^ v2;
-			result[idx * numOfCharsPerVector + j] = xorResult;
+			result[idx * numOfCharsPerVector + j] = vectors[idx * numOfCharsPerVector + j] ^ vectors[(idx + 1) * numOfCharsPerVector + j];
 		}
 	}
 }
@@ -930,27 +1202,19 @@ __global__ void xorKernel(const char* vectors, int nVectors, int numOfCharsPerVe
 __global__ void constructTable(const char* vectors, int nVectors, int numOfCharsPerVector, int* table)
 {
 	int idx = blockIdx.x * blockDim.x + threadIdx.x;
-	if (idx < nVectors)
+	if (idx < nVectors*numOfCharsPerVector)
 	{
-		for (int j = 0; j < numOfCharsPerVector; ++j) {
-			char byte = vectors[idx * numOfCharsPerVector + j];
-			for (int bit = 0; bit < 8; ++bit) {
-				int bitValue = (byte >> (7 - bit)) & 1;
-				table[(idx*numOfCharsPerVector + j) * 8 + bit] = bitValue;
+		int i = idx / numOfCharsPerVector;
+		int j = idx % numOfCharsPerVector;
+		char byte = vectors[i * numOfCharsPerVector + j];
+		for (int bit = 0; bit < 8; ++bit) {
+			int bitValue = (byte >> (7 - bit)) & 1;
+			table[(i *numOfCharsPerVector + j) * 8 + bit] = bitValue;
 				
-			}
 		}
 	}
 }
 
-void cumOrTableThrust(int* table, int nVectors, int numOfCharsPerVector)
-{
-	thrust::device_ptr<int> dev_table_ptr = thrust::device_pointer_cast(table);
-	for (int i = 0; i < nVectors; i++)
-	{
-		thrust::exclusive_scan(dev_table_ptr + i * numOfCharsPerVector * 8, dev_table_ptr + (i + 1) * numOfCharsPerVector * 8, dev_table_ptr + i * numOfCharsPerVector * 8, 0, thrust::bit_or<int>()); //boolean type scan
-	}
-}
 __global__ void cumOrTableKernel(int* table, int nVectors, int numOfCharsPerVector)
 {
 	int idx = blockIdx.x * blockDim.x + threadIdx.x;
@@ -987,9 +1251,6 @@ __global__ void fillkeys(int* A, int* A_r, int nVectors, int numOfCharsPerVector
 	if (idx < nVectors)
 	{
 		for (int j = 0; j < numOfCharsPerVector * 8; ++j) {
-			//int val;
-			//val = table[(idx * numOfCharsPerVector + (j / 8)) * 8 + (j % 8)];
-			//keys[idx * numOfCharsPerVector * 8 + j] = val;
 			vectorIds[idx * numOfCharsPerVector * 8 + j] = idx;
 			uint64_t N2 = (uint64_t)nVectors * (uint64_t)nVectors;
 			keys[idx * numOfCharsPerVector * 8 + j] = (uint64_t)j * N2 + (uint64_t)A[newPositions[idx] * numOfCharsPerVector * 8 + j] * (uint64_t)nVectors + (uint64_t)A_r[newReversedPositions[idx] * numOfCharsPerVector * 8 + numOfCharsPerVector * 8 - j - 1];
@@ -997,22 +1258,41 @@ __global__ void fillkeys(int* A, int* A_r, int nVectors, int numOfCharsPerVector
 	}
 }
 
-__global__ void findPairs(uint64_t* keys, int nVectors, int numOfCharsPerVector, volatile int* count)
+__global__ void findPairs(uint64_t* keys, int* vectorsIds, char* vectors, int nVectors, int numOfCharsPerVector, volatile int* count, bool opt_verbose)
 {
 	int idx = blockIdx.x * blockDim.x + threadIdx.x;
 	if (idx < nVectors * numOfCharsPerVector * 8 - 1)
 	{
 		if (keys[idx] == keys[idx + 1])
 		{
-			atomicAdd((int*)count, 1);
+			int i = atomicAdd((int*)count, 1);
+			if (opt_verbose && i<10)
+			{
+				char* vec1 = vectorToString(vectors, vectorsIds[idx], numOfCharsPerVector);
+				char* vec2 = vectorToString(vectors, vectorsIds[idx + 1], numOfCharsPerVector);
+				printf("-------- %d --------\n%s\n%s\n", i, vec1, vec2);
+			}
 		}
 	}
 }
 
+__device__ char* vectorToString(char* vectors, int id, int numOfCharsPerVector)
+{
+	char* bits = new char[numOfCharsPerVector*8+1];
+	for (int i = 0; i < numOfCharsPerVector * 8; ++i) {
+		int byteIndex = i / 8;
+		int bitIndex = i % 8;
+		char byte = vectors[id * numOfCharsPerVector + byteIndex];
+		int bitValue = (byte >> (7 - bitIndex)) & 1;
+		bits[i] = bitValue ? '1' : '0';
+	}
+	bits[numOfCharsPerVector * 8] = '\0';
+	return bits;
+}
 //
-//void sum_prescan(int* values, int size)
+//void sum_prescan(int* dev_values, int size)
 //{
-//	int B = 1024; // block size
+//	int B = 1024;
 //	int numBlocks = (size + B - 1) / B;
 //	int* dev_sums;
 //	cudaError_t cudaStatus;
@@ -1027,7 +1307,7 @@ __global__ void findPairs(uint64_t* keys, int nVectors, int numOfCharsPerVector,
 //		printf("memsetFailed");
 //	}
 //
-//	// Step 1: Scan each block
+//
 //    int blockSize;
 //	for (int i = 0; i < numBlocks; i++)
 //	{
@@ -1035,19 +1315,11 @@ __global__ void findPairs(uint64_t* keys, int nVectors, int numOfCharsPerVector,
 //			blockSize = size - i * B;
 //		else
 //			blockSize = B;
-//		small_prescan << <1, blockSize / 2, blockSize * sizeof(int) >> > (&values[i * B], &values[i * B], blockSize, &dev_sums[i]);
+//		small_prescan << <1, blockSize / 2, blockSize * sizeof(int) >> > (&dev_values[i * B], &dev_values[i * B], blockSize, &dev_sums[i]);
 //	}
-//	// Step 2: Scan the block sums
 //	if (numBlocks > 1)
 //	{
-//		/*printf("numBlocks: %d, blockSize: %d", numBlocks, blockSize);
-//		for (int i = 0; i < numBlocks; i++)
-//		{
-//			cudaMemcpy(&dev_sums[i], &values[(i + 1) * B - 1], sizeof(int), cudaMemcpyDeviceToDevice);
-//			
-//		}*/
 //		sum_prescan(dev_sums, numBlocks);
-//		// Step 3: Add the block sums to each block
 //		for (int i = 1; i < numBlocks; i++)
 //		{
 //			int BlockSize;
@@ -1057,11 +1329,7 @@ __global__ void findPairs(uint64_t* keys, int nVectors, int numOfCharsPerVector,
 //				BlockSize = B;
 //			int val;
 //			cudaMemcpy(&val, &dev_sums[i], sizeof(int), cudaMemcpyDeviceToHost);
-//			printf("block sum %d: %d\n", i, val);
-//			/*cudaMemcpy(&val, &values[i * B], sizeof(int), cudaMemcpyDeviceToHost);
-//			printf("vla: %d", val);*/
-//
-//			addBlockSums << <1, BlockSize >> > (&values[i * B], val, BlockSize);
+//			addBlockSums << <1, BlockSize >> > (&dev_values[i * B], val, BlockSize);
 //		}
 //	}
 //	cudaFree(dev_sums);
@@ -1102,10 +1370,10 @@ __global__ void findPairs(uint64_t* keys, int nVectors, int numOfCharsPerVector,
 //		}
 //		offset *= 2;
 //	}
-//	// Clear the last element.
+//	
 //	*sum = temp[n - 1 + CONFLICT_FREE_OFFSET(n - 1)];
-//	if (thid == 0) { temp[n - 1 + CONFLICT_FREE_OFFSET(n - 1)] = 0;; } // Clear the last element
-//	// Traverse down tree & build scan.
+//	if (thid == 0) { temp[n - 1 + CONFLICT_FREE_OFFSET(n - 1)] = 0; }
+//	
 //	for (int d = 1; d < n; d *= 2)
 //	{
 //		offset >>= 1;
@@ -1120,7 +1388,7 @@ __global__ void findPairs(uint64_t* keys, int nVectors, int numOfCharsPerVector,
 //		}
 //	}
 //	__syncthreads();
-//	// Write results to device memory.
+//	
 //    result[ai] = temp[ai + bankOffsetA];
 //    result[bi] = temp[bi + bankOffsetB];
 //}

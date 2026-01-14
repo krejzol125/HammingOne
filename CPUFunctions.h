@@ -4,7 +4,7 @@ char* reverseVectors(const char* vectors, int nVectors, int numOfCharsPerVector)
 
 int* radixSort(const char* vectors, int nVectors, int numOfCharsPerVector);
 
-uint64_t findNeighboursCPU(const char* vectors, int nVectors, int numOfCharsPerVector);
+uint64_t findNeighboursCPU(const char* vectors, int nVectors, int numOfCharsPerVector, bool opt_verbose);
 
 uint32_t** constructTableACPU(const char* vectors, int nVectors, int numOfCharsPerVector, int* indices);
 
