@@ -1,11 +1,11 @@
+#include <iostream>
 #include <cuda_runtime.h>
 #include <string>
 
 #include "GeneralFunctions.h"
 
-
 void print_usage(const char* progname) {
-    printf("U¿ycie:\n    %s input_file [-c] [-v]\n  -c  obliczenia na CPU i GPU (domyœlnie tylko GPU)\n  -v  verbose – wypisuje wszystkie pary, nie tylko liczbe\n", progname);
+    std::cout << "U¿ycie:\n    " << progname << " input_file [-c] [-v] [-l log_file_path]\n  -c  obliczenia na CPU i GPU (domyœlnie tylko GPU)\n  -v  verbose – wypisuje wszystkie pary, nie tylko liczbe\n  -l  log – przekierowuje wyniki do pliku log_file_path (nie dzia³a z -v)\n";
 }
 
 char* charToBits(char byte)
@@ -40,7 +40,7 @@ std::string readFile(const char* path, int* nVectors, int* vecLen)
 
     fclose(file);
 
-    printf("Wczytano %zu bajtow.\n", bytesRead);
+    std::cout << "Wczytano " << bytesRead << " bajtow." << std::endl;
 
     size_t posNewline = buffer.find('\n');
     if (posNewline == std::string::npos) {
@@ -61,7 +61,7 @@ std::string readFile(const char* path, int* nVectors, int* vecLen)
     *nVectors = std::stoi(header.substr(0, commaPos));
     *vecLen = std::stoi(header.substr(commaPos + 1));
 
-    printf("Liczba wektorow: %d, dlugosc: %d\n", *nVectors, *vecLen);
+    std::cout << "Liczba wektorow: " << *nVectors << ", dlugosc: " << *vecLen << std::endl;
 
     return buffer;
 }

@@ -6,8 +6,7 @@
 
 char* reverseVectors(const char* vectors, int nVectors, int numOfCharsPerVector)
 {
-	//int numOfCharsPerVector = vecLen / 8 + 1;
-	char* reversedVectors = (char*)malloc(nVectors * numOfCharsPerVector);
+	char* reversedVectors = new char[nVectors * numOfCharsPerVector];
 	for (int i = 0; i < nVectors; ++i) {
 		for (int j = 0; j < numOfCharsPerVector; ++j) {
 			char byteToReverse = vectors[i * numOfCharsPerVector + (numOfCharsPerVector - 1 - j)];
@@ -25,25 +24,20 @@ char* reverseVectors(const char* vectors, int nVectors, int numOfCharsPerVector)
 
 int* radixSort(const char* vectors, int nVectors, int numOfCharsPerVector)
 {
-	//int numOfCharsPerVector = vecLen / 8 + 1;
 	int* indices = new int[nVectors];
 	for (int i = 0; i < nVectors; ++i) {
 		indices[i] = i;
 	}
-	//sortowanie pozycyjne od najmniej znacz¹cego bajtu do najbardziej
 	for (int bytePos = numOfCharsPerVector - 1; bytePos >= 0; --bytePos) {
-		//liczenie wyst¹pieñ ka¿dej wartoœci bajtu
 		int count[256] = { 0 };
 		for (int i = 0; i < nVectors; ++i) {
 			unsigned char byteValue = vectors[indices[i] * numOfCharsPerVector + bytePos];
 			count[byteValue]++;
 		}
-		//przekszta³cenie count w tablicê pozycji
 		for (int i = 1; i < 256; ++i) {
 			count[i] += count[i - 1];
 		}
 
-		//budowanie posortowanej tablicy indeksów
 		int* sortedIndices = new int[nVectors];
 		for (int i = nVectors - 1; i >= 0; --i) {
 			unsigned char byteValue = vectors[indices[i] * numOfCharsPerVector + bytePos];
@@ -55,6 +49,9 @@ int* radixSort(const char* vectors, int nVectors, int numOfCharsPerVector)
 	}
 	return indices;
 }
+
+#include <iostream>
+// ... rest of includes ...
 
 uint64_t findNeighboursCPU(const char* vectors, int nVectors, int numOfCharsPerVector, bool opt_verbose)
 {
@@ -93,7 +90,7 @@ uint64_t findNeighboursCPU(const char* vectors, int nVectors, int numOfCharsPerV
 
 	if (opt_verbose)
 	{
-		printf("Pierwsze 10 par:\n");
+		std::cout << "Pierwsze 10 par:" << std::endl;
 	}
 	uint64_t pairsFound = 0;
 	for (int i = 0; i < nVectors * vecLen - 1; i++)
@@ -104,23 +101,23 @@ uint64_t findNeighboursCPU(const char* vectors, int nVectors, int numOfCharsPerV
 		{
 			pairsFound++;
 			if (opt_verbose && pairsFound <= 10) {
-				printf("-------- %d --------\n", pairsFound-1);
+				std::cout << "-------- " << (int)pairsFound-1 << " --------" << std::endl;
 				int index1 = t1[sortedIndices2[i]];
 				int index2 = t1[sortedIndices2[i + 1]];
 				for (int j = 0; j < numOfCharsPerVector; ++j) {
-					printf("%s", charToBits(vectors[index1 * numOfCharsPerVector + j]));
+					std::cout << charToBits(vectors[index1 * numOfCharsPerVector + j]);
 				}
-				printf("\n");
+				std::cout << std::endl;
 				for (int j = 0; j < numOfCharsPerVector; ++j) {
-					printf("%s", charToBits(vectors[index2 * numOfCharsPerVector + j]));
+					std::cout << charToBits(vectors[index2 * numOfCharsPerVector + j]);
 				}
-				printf("\n");
+				std::cout << std::endl;
 			}
 		}
 	}
 	if (opt_verbose)
 	{
-		printf("------------------------------------------\n");
+		std::cout << "------------------------------------------" << std::endl;
 	}
 
 
@@ -181,11 +178,11 @@ uint64_t* countSortByKey(int k1[], int k2[], int k3[], int nVectors, int vecLen)
 uint32_t** constructTableACPU(const char* vectors, int nVectors, int numOfCharsPerVector, int* indices)
 {
 	int vecLen = numOfCharsPerVector * 8;
-	uint32_t** A = (uint32_t**)malloc(nVectors * sizeof(uint32_t*));
+	uint32_t** A = new uint32_t*[nVectors];
 
 
 	for (int i = 0; i < nVectors - 1; ++i) {
-		A[i] = (uint32_t*)malloc(vecLen * sizeof(uint32_t));
+		A[i] = new uint32_t[vecLen];
 		for (int j = 0; j < numOfCharsPerVector; ++j) {
 			char byte1 = vectors[indices[i] * numOfCharsPerVector + j];
 			char byte2 = vectors[(indices[i + 1]) * numOfCharsPerVector + j];
@@ -195,7 +192,10 @@ uint32_t** constructTableACPU(const char* vectors, int nVectors, int numOfCharsP
 			}
 		}
 	}
-	A[nVectors - 1] = (uint32_t*)calloc(vecLen, sizeof(uint32_t));
+	A[nVectors - 1] = new uint32_t[vecLen];
+	for (int j = 0; j < vecLen; ++j) {
+		A[nVectors - 1][j] = 0;
+	}
 
 	for (int i = 0; i < nVectors; ++i) {
 		int curr = 0;

@@ -91,7 +91,9 @@
   <ItemGroup>
     <ClCompile Include="CPUFunctions.cpp" />
     <ClCompile Include="GeneralFunctions.cpp" />
-    <ClCompile Include="GPUFunctions.cu" />
+    <CudaCompile Include="GPUFunctions.cu">
+      <FileType>Document</FileType>
+    </CudaCompile>
   </ItemGroup>
   <ItemGroup>
     <ClInclude Include="CPUFunctions.h" />
